@@ -1,0 +1,82 @@
+(* Braces repeat zero or more times. Brackets mark optional syntax. *)
+(* Quoted strings are literal terminals. The character and token rules
+   after the syntax describe the scanner's input. *)
+
+program              = { module_item }, EOF ;
+module_item          = function_definition | statement ;
+
+function_definition  = "def", NAME, "(", [ parameter_list ], ")", ":", suite ;
+parameter_list       = NAME, { ",", NAME }, [ "," ] ;
+
+suite                = NEWLINE, INDENT, statement, { statement }, DEDENT ;
+statement            = simple_statement, NEWLINE
+                     | if_statement | while_statement | for_statement ;
+simple_statement     = assignment | return_statement | expression ;
+assignment           = assignment_target, "=", expression ;
+assignment_target    = NAME, { "[", expression, "]" } ;
+return_statement     = "return", [ expression ] ;
+
+if_statement         = "if", expression, ":", suite,
+                       { "elif", expression, ":", suite },
+                       [ "else", ":", suite ] ;
+while_statement      = "while", expression, ":", suite ;
+for_statement        = "for", NAME, "in", expression, ":", suite ;
+
+expression           = disjunction ;
+disjunction          = conjunction, { "or", conjunction } ;
+conjunction          = negation, { "and", negation } ;
+negation             = "not", negation | comparison ;
+comparison           = additive, { comparison_operator, additive } ;
+comparison_operator  = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
+additive             = multiplicative, { ( "+" | "-" ), multiplicative } ;
+multiplicative       = unary, { ( "*" | "/" | "//" | "%" ), unary } ;
+unary                = ( "+" | "-" ), unary | postfix ;
+postfix              = primary, { "[", expression, "]" } ;
+primary              = NAME, [ "(", [ expression_list ], ")" ]
+                     | INTEGER | FLOAT | STRING | "True" | "False"
+                     | list_literal | "(", expression, ")" ;
+list_literal         = "[", [ expression_list ], "]" ;
+expression_list      = expression, { ",", expression }, [ "," ] ;
+
+NAME                 = name_start, { name_start | digit } ;
+name_start           = ? ASCII letter or underscore ? ;
+digit                = ? ASCII digit 0 through 9 ? ;
+digits               = digit, { digit } ;
+INTEGER              = digits ;
+FLOAT                = ( digits, ".", [ digits ] | ".", digits ), [ exponent ]
+                     | digits, exponent ;
+exponent             = ( "e" | "E" ), [ "+" | "-" ], digits ;
+
+STRING               = "'", { single_char | escape }, "'"
+                     | '"', { double_char | escape }, '"' ;
+single_char          = ? any code point except apostrophe, backslash, tab, CR, or LF ? ;
+double_char          = ? any code point except double quote, backslash, tab, CR, or LF ? ;
+escape               = backslash, ( backslash | "'" | '"' | "n" | "r" | "t" ) ;
+backslash            = ? U+005C ? ;
+comment              = "#", { comment_char } ;
+comment_char         = ? any code point except tab, CR, or LF ? ;
+NEWLINE              = ? one token for CRLF, LF, or CR at the end of a code line,
+                         also inserted at end of source after an unterminated code line ? ;
+INDENT               = ? one token when the next code line increases indentation by four ? ;
+DEDENT               = ? one token per level removed at a dedent or at EOF ? ;
+EOF                  = ? one token at end of source ? ;
+
+(* Lexing rules:
+   1. Reject literal tabs. Skip spaces between tokens and skip comments
+      outside strings. Blank and comment-only lines emit no layout tokens.
+   2. Maintain a stack of indentation widths starting at zero. A decrease
+      must match a width on the stack. Emit remaining DEDENTs before EOF.
+   3. Scan the longest valid token, including multi-character operators.
+      Classify reserved words after scanning the entire identifier.
+   4. Supported reserved words appear as quoted words in the syntax.
+      The additional reserved words below cannot appear as NAME:
+      as assert async await break class continue del except finally from
+      global import is lambda None nonlocal pass raise try with yield
+   5. print, range, and len are NAME tokens whose builtin roles are resolved
+      by semantic analysis.
+   6. A simple statement starting with an expression is an assignment if
+      the next token is "=". Its left-hand source form must match
+      assignment_target. Parenthesized names are not assignment targets.
+   7. A return is syntactically recognizable anywhere a simple statement
+      is allowed. Semantic analysis rejects it outside a function.
+*)

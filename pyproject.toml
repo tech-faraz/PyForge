@@ -1,0 +1,10 @@
+[project]
+name = "pyforge"
+version = "0.1.0"
+description = "An educational compiler for a subset of Python"
+readme = "README.md"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
