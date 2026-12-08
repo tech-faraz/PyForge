@@ -95,6 +95,54 @@ npm.cmd run build
 
 The frontend build goes to `frontend/dist`. For a local production preview, keep FastAPI running and run `npm.cmd run preview` from `frontend`.
 
+## Deploy to Render and Vercel
+
+Connect both services to the PyForge GitHub repository. Use the stable production domains so the frontend and API can be configured in two steps. Render can start with only localhost CORS while Vercel builds. After Vercel assigns its production URL, set the Render CORS variable and restart the service.
+
+### Render backend
+
+| Setting | Value |
+| --- | --- |
+| Service type and runtime | Web Service, Python 3 |
+| Branch and root directory | `main`, repository root (leave Root Directory blank) |
+| Python version | Latest available 3.12 patch, selected by `.python-version` |
+| Build command | `pip install -r requirements.txt` |
+| Start command | `uvicorn backend.main:app --host 0.0.0.0 --port $PORT --workers 1 --timeout-keep-alive 5` |
+| Health check path | `/health` |
+| `PYFORGE_PUBLIC` | `1` |
+| `CORS_ALLOWED_ORIGINS` | `https://<frontend>.vercel.app` or the actual production frontend origin |
+
+Render supplies `PORT`. Use comma-separated exact origins if you have multiple frontend domains. Include the scheme and host, and omit paths. Local Vite development and preview origins are allowed by default. [Render FastAPI guide](https://render.com/docs/deploy-fastapi) · [Python version selection](https://render.com/docs/python-version)
+
+### Vercel frontend
+
+| Setting | Value |
+| --- | --- |
+| Production branch | `main` |
+| Framework preset | Vite |
+| Root directory | `frontend` |
+| Node.js version | `24.x` |
+| Install command | `npm ci` |
+| Build command | `npm run build` |
+| Output directory | `dist` |
+| `VITE_API_BASE_URL` | `https://<backend>.onrender.com`, set for Production |
+
+Use the actual API origin without an `/api` suffix. Vite embeds this variable during the build, so redeploy the frontend after changing it. The variable can be left unset locally to use the Vite proxy. For a preview deployment, configure its API base URL in Vercel and add its exact frontend origin in Render. [Vercel Vite guide](https://vercel.com/docs/frameworks/frontend/vite) · [Vercel Node.js versions](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions)
+
+### Public execution limits
+
+Both submission endpoints share a 16 KiB JSON body limit, a 10-second upload limit, and an allowance of 30 admitted requests per rolling minute in public mode. One submission at a time is admitted per process. Over-limit and busy responses include `Retry-After`. The HTTP limit includes JSON overhead and applies before the usual 256,000-code-point lexer limit. The VM retains its existing limits, including 100,000 operations, 1,000,000 work units, 128 call frames, 64,000 bytes of output, and 10,000 elements per list. The compiler produces bytecode, and only the custom PFVM executes it.
+
+The browser waits up to 120 seconds and shows a waiting message during slow requests. A Render free instance can take about a minute to wake after inactivity. The browser deadline only ends the browser request, and the server upload timeout only covers receiving the body. Compilation and execution have no hard wall-clock deadline or separate process isolation. The API is unauthenticated, and CORS applies to browsers. Direct clients can consume the shared allowance, which resets on restart and is tracked separately for each worker or replica. Compiler artifacts can also produce large responses. This setup is intended for a low-traffic demonstration. [Render free instances](https://render.com/docs/free)
+
+### Verify after deployment
+
+- Open `https://<backend>.onrender.com/health` and confirm HTTP 200 with `{"status":"ok"}`.
+- Open the Vercel production URL. Confirm its API preflight allows that origin and omits permission for an unrelated origin.
+- Compile and run the recursive factorial example with optimization enabled and disabled. Confirm `6`, `24`, and `120` each appear on their own line, with a final newline in API stdout. Check all six inspector views.
+- Confirm lexer, semantic, and runtime errors show source locations. Check that an oversized submission returns `413` and a rate-limited submission returns `429` with `Retry-After`.
+- After a free instance goes idle, verify the frontend shows its waiting state and can recover from a failed request with a new submission.
+
 ## Python interfaces
 
 To scan source directly, import `lex` from `backend.compiler.lexer`. The result contains a token tuple in `artifact` on success or a positioned error in `diagnostics` on failure. Newlines preserve their original spelling. Synthesized layout and end-of-file tokens have empty lexemes.
@@ -133,7 +181,7 @@ Both optimized and unoptimized runs through the compiler and PFVM produce this o
 
 ## Local scope and limitations
 
-The workbench runs against the local API. Editor text and results live in the current tab and reset on reload. Monaco highlights Python syntax while the compiler checks which constructs belong to the approved subset. The API returns every completed artifact, so large programs can produce large responses. Public hosting and authentication are outside this stage.
+Editor text and results live in the current tab and reset on reload. Monaco highlights Python syntax while the compiler checks which constructs belong to the approved subset. The API returns every completed artifact, so large programs can produce large responses.
 
 The production build loads Monaco and its worker separately from the main app. Vite may report that the Monaco JavaScript chunk exceeds its default size warning threshold. The chunk is bundled locally and needs no external editor service.
 

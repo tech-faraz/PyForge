@@ -57,10 +57,13 @@ def test_compile_returns_all_artifacts_and_stable_ast_reference_ids():
     assert bytecode[0]["span"]["start"] == {"line": 1, "column": 5}
 
 
-def test_factorial_through_api_with_and_without_optimization():
+@pytest.mark.parametrize("public", ["0", "1"])
+def test_factorial_through_api_with_and_without_optimization(monkeypatch, public):
+    monkeypatch.setenv("PYFORGE_PUBLIC", public)
+    application = create_app()
     source = documented_factorial()
-    enabled = post("run", source, optimize=True)
-    disabled = post("run", source, optimize=False)
+    enabled = post("run", source, application=application, optimize=True)
+    disabled = post("run", source, application=application, optimize=False)
     assert enabled["execution"] == disabled["execution"]
     assert enabled["execution"] == {
         "status": "completed", "stdout": "6\n24\n120\n", "diagnostics": [],
@@ -211,7 +214,72 @@ def test_concurrent_requests_keep_state_and_output_separate():
 
 def test_openapi_exposes_both_typed_endpoints():
     schema = request("GET", "/openapi.json").json()
-    assert set(schema["paths"]) == {"/api/compile", "/api/run"}
+    assert set(schema["paths"]) == {"/api/compile", "/api/run", "/health"}
     components = schema["components"]["schemas"]
     assert {"SourceRequest", "CompileResponse", "RunResponse", "Diagnostic"} <= components.keys()
     assert json.dumps(schema)
+
+
+def test_health_does_not_invoke_the_compiler(monkeypatch):
+    def fail(*_args, **_kwargs):
+        pytest.fail("Health must not run the compiler")
+
+    monkeypatch.setattr(main, "compile_source", fail)
+    assert request("GET", "/health").json() == {"status": "ok"}
+
+
+def test_configured_cors_preserves_local_origins_and_matches_production_exactly(monkeypatch):
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", " https://pyforge.example/ , https://preview.example ")
+    application = create_app()
+    for origin in ("http://localhost:5173", "https://pyforge.example", "https://preview.example"):
+        headers = {"Origin": origin, "Access-Control-Request-Method": "POST"}
+        response = request("OPTIONS", "/api/run", headers=headers, application=application)
+        assert response.headers["Access-Control-Allow-Origin"] == origin
+    denied = request("GET", "/health", headers={"Origin": "https://other.pyforge.example"}, application=application)
+    assert "Access-Control-Allow-Origin" not in denied.headers
+
+
+@pytest.mark.parametrize("origin", ["*", "https://*.example", "https://app.example/path", "https://user@app.example"])
+def test_invalid_cors_configuration_fails_closed(monkeypatch, origin):
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", origin)
+    with pytest.raises(ValueError, match="exact HTTP"):
+        create_app()
+
+
+def test_public_rate_and_body_limits_apply_before_compilation(monkeypatch):
+    monkeypatch.setenv("PYFORGE_PUBLIC", "1")
+    monkeypatch.setattr(main, "PUBLIC_REQUESTS_PER_MINUTE", 2)
+    now = [100.0]
+    monkeypatch.setattr(main, "monotonic", lambda: now[0])
+    application = create_app()
+    assert request("POST", "/api/compile", json={"source": " " * 16384}, application=application).status_code == 413
+    assert post("run", "print(5)", application=application)["execution"]["stdout"] == "5\n"
+    limited = request("POST", "/api/run", json={"source": "print(1)"}, application=application)
+    assert (limited.status_code, limited.headers["Retry-After"]) == (429, "60")
+    assert request("GET", "/health", application=application).status_code == 200
+    now[0] += 60
+    assert post("compile", "print(1)", application=application)["status"] == "succeeded"
+
+
+def test_public_slow_upload_times_out_and_releases_the_compiler_slot(monkeypatch):
+    monkeypatch.setenv("PYFORGE_PUBLIC", "1")
+    monkeypatch.setattr(main, "PUBLIC_BODY_TIMEOUT", 0.1)
+
+    async def exercise():
+        transport = httpx.ASGITransport(app=create_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            started = asyncio.Event()
+
+            async def slow_body():
+                started.set()
+                yield b'{"source":'
+                await asyncio.sleep(60)
+
+            pending = asyncio.create_task(client.post("/api/run", content=slow_body()))
+            await started.wait()
+            busy = await client.post("/api/compile", json={"source": "print(1)"})
+            assert (busy.status_code, busy.headers["Retry-After"]) == (503, "2")
+            assert (await pending).status_code == 408
+            assert (await client.post("/api/compile", json={"source": "print(1)"})).status_code == 200
+
+    asyncio.run(exercise())

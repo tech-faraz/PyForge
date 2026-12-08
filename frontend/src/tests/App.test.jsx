@@ -64,7 +64,7 @@ function posted(index = 0) {
 }
 
 beforeEach(() => vi.stubGlobal('fetch', vi.fn()))
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals() })
 
 test('runs current source with optimization and displays exact console output and phases', async () => {
   fetch.mockResolvedValue(ok({
@@ -215,4 +215,34 @@ test('converts code-point columns to Monaco UTF-16 columns', async () => {
   const { monacoPosition } = await vi.importActual('../components/SourceEditor.jsx')
   const model = { getLineCount: () => 1, getLineContent: () => 'a😺b' }
   expect(monacoPosition(model, { line: 1, column: 3 })).toEqual({ lineNumber: 1, column: 4 })
+})
+
+test('handles a provider startup page without treating it as compiler data', async () => {
+  fetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => { throw new SyntaxError() } })
+  render(<App />)
+  action('Run')
+  expect((await screen.findByRole('alert')).textContent).toContain('If the service is starting up')
+})
+
+test('shows the server retry delay when public requests are rate limited', async () => {
+  fetch.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Request limit reached.' }), {
+    status: 429, headers: { 'Retry-After': '12' },
+  }))
+  render(<App />)
+  action('Compile')
+  expect((await screen.findByRole('alert')).textContent).toBe('Request limit reached. Wait 12 seconds before retrying.')
+})
+
+test('shows a startup hint and stops waiting for an unresponsive service', async () => {
+  vi.useFakeTimers()
+  fetch.mockImplementationOnce((_url, { signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+  }))
+  render(<App />)
+  action('Run')
+  act(() => vi.advanceTimersByTime(5_000))
+  expect(screen.getByRole('status').textContent).toBe('Waiting for compiler service…')
+  await act(async () => vi.advanceTimersByTime(115_000))
+  expect(screen.getByRole('alert').textContent).toContain('did not respond within two minutes')
+  expect(fetch.mock.calls[0][1].signal.aborted).toBe(true)
 })

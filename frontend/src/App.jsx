@@ -10,6 +10,8 @@ const phases = [
   ['ir', 'IR generation'], ['optimizer', 'Optimizer'], ['codegen', 'Bytecode'],
 ]
 const noDiagnostics = []
+const STARTUP_HINT_MS = 5_000
+const REQUEST_TIMEOUT_MS = 120_000
 
 function PhaseOverview({ compilation }) {
   const done = compilation?.completed_phases ?? []
@@ -55,6 +57,7 @@ export default function App() {
   const [tab, setTab] = useState('tokens')
   const [response, setResponse] = useState(null)
   const [pending, setPending] = useState(null)
+  const [slowRequest, setSlowRequest] = useState(false)
   const [transportError, setTransportError] = useState('')
   const [focusSpan, setFocusSpan] = useState(null)
   const request = useRef(null)
@@ -68,7 +71,7 @@ export default function App() {
   const execution = response?.execution
   const diagnostics = response ? [...compilation.diagnostics, ...(execution?.diagnostics ?? [])] : noDiagnostics
   const failed = compilation?.status === 'failed' || execution?.status === 'failed'
-  const status = pending ? (pending === 'run' ? 'Running…' : 'Compiling…')
+  const status = pending ? (slowRequest ? 'Waiting for compiler service…' : pending === 'run' ? 'Running…' : 'Compiling…')
     : transportError ? 'Request failed'
       : failed ? (execution?.status === 'failed' ? 'Runtime error' : 'Compilation failed')
         : execution ? 'Execution completed' : compilation ? 'Compilation succeeded' : 'Ready'
@@ -77,6 +80,7 @@ export default function App() {
     request.current?.abort()
     request.current = null
     setPending(null)
+    setSlowRequest(false)
     setResponse(null)
     setTransportError('')
     setFocusSpan(null)
@@ -92,6 +96,14 @@ export default function App() {
     const controller = new AbortController()
     request.current = controller
     setPending(action)
+    const startupHint = setTimeout(() => {
+      if (request.current === controller) setSlowRequest(true)
+    }, STARTUP_HINT_MS)
+    const deadline = setTimeout(() => {
+      if (request.current !== controller) return
+      clearResult()
+      setTransportError('The compiler did not respond within two minutes. Try again after the service starts.')
+    }, REQUEST_TIMEOUT_MS)
     try {
       const result = await submitSource(action, source, optimize, controller.signal)
       if (request.current === controller) {
@@ -99,9 +111,11 @@ export default function App() {
       }
     } catch (error) {
       if (request.current === controller && !controller.signal.aborted) {
-        setTransportError(error instanceof TypeError ? 'Could not reach the compiler. Check that FastAPI is running.' : error.message)
+        setTransportError(error instanceof TypeError ? 'Could not reach the compiler. Check your connection or wait for the service to start, then retry.' : error.message)
       }
     } finally {
+      clearTimeout(startupHint)
+      clearTimeout(deadline)
       if (request.current === controller) {
         request.current = null
         setPending(null)
